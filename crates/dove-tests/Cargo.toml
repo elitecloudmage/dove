@@ -10,6 +10,9 @@ publish.workspace = true
 # Every OS primitive (spawning, process trees, ...).
 dove-os.workspace = true
 dove-build.workspace = true
+# Test files are looked for as git sees the project: what .gitignore
+# leaves out (compiled copies, build output) isn't searched.
+ignore.workspace = true
 regex.workspace = true
 roxmltree.workspace = true
 serde.workspace = true

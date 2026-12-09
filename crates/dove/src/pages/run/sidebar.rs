@@ -248,7 +248,13 @@ impl RunPage {
 
     fn session_card(&self, t: &Tokens, cx: &mut Context<Self>) -> Option<Card> {
         let store = self.debug.read(cx);
-        let label = program::run_label(cx).unwrap_or_else(|| SharedString::new_static("Debug"));
+        let run_label = program::run_label(cx);
+        // Its own program's name: Run's target follows the project shown.
+        let label = match store.phase() {
+            DebugPhase::Starting { config } => program::session_title(&config.name, run_label.as_deref()),
+            DebugPhase::Live(live) => program::session_title(&live.config.name, run_label.as_deref()),
+            _ => run_label.unwrap_or_else(|| SharedString::new_static("Debug")),
+        };
         let debug_card = match store.phase() {
             DebugPhase::Idle | DebugPhase::Ended { .. } => None,
             DebugPhase::Preparing | DebugPhase::Starting { .. } => Some(Card {

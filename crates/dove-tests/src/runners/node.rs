@@ -380,25 +380,28 @@ fn is_vitest_file(rel: &str) -> bool {
 }
 
 /// The files under `root` that `wanted` picks, relative and `/`-separated,
-/// sorted; dependency, output and hidden folders are skipped.
+/// sorted; dependency, output and hidden folders are skipped, and so is
+/// what `.gitignore` leaves out (tests compiled into `dist-test/` would
+/// list each test twice).
 fn test_files(root: &Path, wanted: fn(&str) -> bool) -> Vec<String> {
-    fn walk(dir: &Path, prefix: &str, depth: u32, wanted: fn(&str) -> bool, out: &mut Vec<String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            let rel = if prefix.is_empty() { name.to_string() } else { format!("{prefix}/{name}") };
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                if depth > 0 && !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_ref()) {
-                    walk(&entry.path(), &rel, depth - 1, wanted, out);
-                }
-            } else if wanted(&rel) {
-                out.push(rel);
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(root, "", 10, wanted, &mut files);
+    let walk = ignore::WalkBuilder::new(root)
+        // Ten folders deep, as files at the bottom count too.
+        .max_depth(Some(11))
+        .hidden(false)
+        .require_git(false)
+        .filter_entry(|entry| {
+            let name = entry.file_name().to_string_lossy();
+            entry.depth() == 0 || !entry.file_type().is_some_and(|kind| kind.is_dir()) || !(name.starts_with('.') || SKIPPED_DIRS.contains(&name.as_ref()))
+        })
+        .build();
+    let mut files: Vec<String> = walk
+        .flatten()
+        .filter(|entry| entry.file_type().is_some_and(|kind| !kind.is_dir()))
+        .filter_map(|entry| {
+            let rel = entry.path().strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+            wanted(&rel).then_some(rel)
+        })
+        .collect();
     files.sort();
     files
 }
@@ -1634,6 +1637,23 @@ it("after")
             assert!(!is_node_test(file), "{file}");
         }
         assert!(is_vitest_file("src/a.spec.tsx") && is_vitest_file("a.test.mts") && !is_vitest_file("a.tests.js"));
+    }
+
+    /// A TypeScript project compiles its tests into a gitignored folder:
+    /// each test is listed once, from its source.
+    #[test]
+    fn gitignored_copies_of_tests_are_not_listed() {
+        let dir = std::env::temp_dir().join(format!("dove-node-ignored-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for file in ["test/a.test.ts", "dist-test/test/a.test.js", "node_modules/x/a.test.js", ".cache/a.test.js"] {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).expect("creates the folder");
+            std::fs::write(path, "").expect("writes");
+        }
+        std::fs::write(dir.join(".gitignore"), "dist-test/\n").expect("writes");
+        let files = test_files(&dir, is_node_test);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(files, ["test/a.test.ts"]);
     }
 
     #[test]

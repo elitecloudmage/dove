@@ -47,6 +47,17 @@ pub(super) const BATCH_PAUSE: Duration = Duration::from_millis(8);
 /// A line without a newline ends at this many bytes.
 pub(super) const MAX_LINE: usize = 16 * 1024;
 
+/// A CMake project never configured: Run builds it first (which configures
+/// it), then reads what it runs and starts that, as Debug does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Configuring {
+    /// Its build runs.
+    Building,
+    /// Built: its targets are being read again (the build runner's
+    /// generation was this when the build ended).
+    Reading { generation: u64 },
+}
+
 /// Where the program is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Phase {
@@ -116,6 +127,8 @@ pub struct Program {
     /// How to start Run's target once built, read when its build started
     /// (the build runner's targets follow the project shown).
     command: Option<RunCommand>,
+    /// Building a CMake project never configured, to read what it runs.
+    configuring: Option<Configuring>,
     /// "dove · debug build": the target and its configuration.
     label: SharedString,
     phase: Phase,
@@ -152,12 +165,13 @@ pub fn program(root: &Path, cx: &mut App) -> Entity<Program> {
             let BuildsEvent::Finished { run, success, .. } = *event;
             this.build_finished(run, success, cx);
         });
-        let replaced = cx.observe(&builds, |this: &mut Program, _, cx| this.build_replaced(cx));
+        let replaced = cx.observe(&builds, |this: &mut Program, _, cx| this.builds_changed(cx));
         Program {
             root: None,
             rust_src: None,
             config: None,
             command: None,
+            configuring: None,
             label: SharedString::default(),
             phase: Phase::Idle,
             lines: VecDeque::new(),
@@ -183,6 +197,17 @@ pub fn run_label(cx: &App) -> Option<SharedString> {
         Some(config) => format!("{} · {} build", labels.target, config.to_lowercase()).into(),
         None => labels.target.clone(),
     })
+}
+
+/// A debug session's title: its program's name ("dirsize"), as Run's label
+/// ("dirsize · debug build") while that program is Run's target. Run's
+/// target follows the project shown, so a session of another project keeps
+/// its own name.
+pub fn session_title(program: &str, run_label: Option<&str>) -> SharedString {
+    match run_label {
+        Some(label) if label.split(" · ").next() == Some(program) => SharedString::from(label.to_owned()),
+        _ => SharedString::from(program.to_owned()),
+    }
 }
 
 impl Program {
@@ -221,18 +246,21 @@ impl Program {
     /// Build Run's target, then run it, stopping the one that runs.
     pub fn start(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.config = None;
-        self.begin(root, cx);
+        self.begin(root, true, cx);
     }
 
     /// Build the project, then run `config` (a program of launch.json, run
     /// without the debugger), stopping the one that runs.
     pub fn start_config(&mut self, root: PathBuf, config: LaunchConfig, cx: &mut Context<Self>) {
         self.config = Some(config);
-        self.begin(root, cx);
+        self.begin(root, true, cx);
     }
 
-    fn begin(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+    /// `configure`: a CMake project never configured is built first, and
+    /// what it runs is read after.
+    fn begin(&mut self, root: PathBuf, configure: bool, cx: &mut Context<Self>) {
         self.stop_process();
+        self.configuring = None;
         self.label = match &self.config {
             Some(config) => config.name.clone().into(),
             None => run_label(cx).unwrap_or_else(|| SharedString::new_static("Run")),
@@ -259,6 +287,12 @@ impl Program {
         self.command = None;
         let built = match self.config {
             Some(_) => build::build_project(root, cx),
+            // Nothing to run until a build configures it: build it first,
+            // then read what it starts (in `builds_changed`).
+            None if configure && build::unconfigured(&root, cx) => {
+                self.configuring = Some(Configuring::Building);
+                build::build_project(root, cx)
+            }
             // What it starts is read now, while the targets are this project's.
             None => build::build_for_run(root, cx).and_then(|run| {
                 self.command = Some(build::run_command(cx)?);
@@ -277,7 +311,7 @@ impl Program {
     /// Stop it and start it again (building first).
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
-        self.begin(root, cx);
+        self.begin(root, true, cx);
     }
 
     /// Stop the build for it, or the program.
@@ -289,6 +323,7 @@ impl Program {
                     build::stop(cx);
                 }
                 self.phase = Phase::Idle;
+                self.configuring = None;
             }
             Phase::Running { .. } => self.stop_process(),
             _ => return,
@@ -322,10 +357,21 @@ impl Program {
         cx.notify();
     }
 
-    /// Its build will never finish: another build (a task, Build on save,
-    /// an agent's, the debugger's) replaced it, or someone stopped it.
-    fn build_replaced(&mut self, cx: &mut Context<Self>) {
+    /// The build runner changed: a configuring build's targets were read
+    /// (start it now, with what it runs), or its build will never finish.
+    fn builds_changed(&mut self, cx: &mut Context<Self>) {
         let Phase::Building { run } = self.phase else { return };
+        if let Some(Configuring::Reading { generation }) = self.configuring {
+            if build::run_generation(cx) != generation
+                && build::targets_read(cx)
+                && let Some(root) = self.root.clone()
+            {
+                self.begin(root, false, cx);
+            }
+            return;
+        }
+        // Another build (a task, Build on save, an agent's, the
+        // debugger's) replaced it, or someone stopped it.
         if let Some(message) = build::replaced(run, cx) {
             self.phase = Phase::Failed { message: message.into() };
             cx.notify();
@@ -338,7 +384,13 @@ impl Program {
         }
         if !success {
             self.phase = Phase::BuildFailed { run };
+            self.configuring = None;
             cx.notify();
+            return;
+        }
+        if self.configuring == Some(Configuring::Building) {
+            // The build runner reads the targets again now.
+            self.configuring = Some(Configuring::Reading { generation: build::run_generation(cx) });
             return;
         }
         self.launch_next(cx);

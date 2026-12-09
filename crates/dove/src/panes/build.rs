@@ -727,6 +727,17 @@ pub fn build_for_run(root: PathBuf, cx: &mut App) -> Result<u64, String> {
     })
 }
 
+/// Whether the project in `root` is a CMake project never configured (a
+/// fresh checkout with no build folder): it has nothing to run until a
+/// build configures it.
+pub fn unconfigured(root: &Path, cx: &App) -> bool {
+    read_builds(cx)
+        .and_then(|builds| builds.targets.as_ref())
+        .filter(|targets| targets.root == root)
+        .and_then(|targets| targets.project.as_ref())
+        .is_some_and(|project| project.system == dove_build::System::CMake { build_dir: None })
+}
+
 /// Build the whole project in `root`, in the selected configuration, for a
 /// program of launch.json: the run's id, `None` when the folder has no
 /// build system (nothing to build first), or why it can't now.

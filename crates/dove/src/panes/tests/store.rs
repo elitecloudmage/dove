@@ -239,6 +239,10 @@ pub struct TestStore {
     detect_task: Option<Task<()>>,
     discover_tasks: Vec<Task<()>>,
     ticker: Option<Task<()>>,
+    /// A build that configured the folder's CMake project had its tests
+    /// listed again (once per folder).
+    relisted_after_build: bool,
+    _builds: Option<Subscription>,
 }
 
 struct StoreGlobal(Entity<TestStore>);
@@ -250,7 +254,16 @@ pub fn store(cx: &mut App) -> Entity<TestStore> {
     if let Some(store) = cx.try_global::<StoreGlobal>() {
         return store.0.clone();
     }
-    let store = cx.new(|_| TestStore::default());
+    let store = cx.new(|cx| {
+        let builds = crate::panes::build::builds(cx);
+        let built = cx.subscribe(&builds, |store: &mut TestStore, _, event: &crate::panes::build::BuildsEvent, cx| {
+            let crate::panes::build::BuildsEvent::Finished { success, .. } = *event;
+            if success {
+                store.built(cx);
+            }
+        });
+        TestStore { _builds: Some(built), ..TestStore::default() }
+    });
     cx.set_global(StoreGlobal(store.clone()));
     store
 }
@@ -434,6 +447,27 @@ impl TestStore {
             self.projects.clear();
             self.selected = None;
             self.last_duration = None;
+            self.relisted_after_build = false;
+            self.refresh(cx);
+        }
+    }
+
+    /// A build of the folder shown ended: when it configured a CMake project
+    /// no runner found tests in (a fresh checkout has no build folder), its
+    /// CTest tests can be listed now.
+    fn built(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        if self.relisted_after_build
+            || self.detecting
+            || self.is_running()
+            || self.projects.iter().any(|entry| entry.project.kind == Kind::CTest)
+            || !crate::panes::build::run_status(cx).is_some_and(|run| run.root == root)
+        {
+            return;
+        }
+        let configured = dove_build::detect(&root).is_some_and(|project| matches!(project.system, dove_build::System::CMake { build_dir: Some(_) }));
+        if configured {
+            self.relisted_after_build = true;
             self.refresh(cx);
         }
     }

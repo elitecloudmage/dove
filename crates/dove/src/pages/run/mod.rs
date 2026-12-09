@@ -479,17 +479,19 @@ impl RunPage {
     /// Read what Build, Check and Test run for the project ("cargo build"),
     /// and the other tasks it has (cargo clippy, package scripts).
     /// `cargo clippy` checks everything `cargo check` does, so when it is
-    /// there it takes Check's row.
+    /// there it takes Check's row; a Check that runs the build (CMake, make,
+    /// ninja) has none.
     fn load_task_commands(root: PathBuf, cx: &mut Context<Self>) -> Task<()> {
         let read = cx.background_executor().spawn(async move {
             let Some(project) = dove_build::detect(&root) else { return (Vec::new(), Vec::new()) };
             let more = project.more_tasks();
             let clippy = more.iter().any(|plan| plan.command == "cargo clippy");
-            let jobs: Vec<(Job, SharedString)> = [Job::Build, Job::Test, Job::Check]
-                .into_iter()
-                .filter(|job| !(clippy && *job == Job::Check))
-                .filter_map(|job| project.plan(job).ok().map(|plan| (job, SharedString::from(plan.command))))
-                .collect();
+            let jobs = distinct_jobs(
+                [Job::Build, Job::Test, Job::Check]
+                    .into_iter()
+                    .filter(|job| !(clippy && *job == Job::Check))
+                    .filter_map(|job| project.plan(job).ok().map(|plan| (job, SharedString::from(plan.command)))),
+            );
             (jobs, more)
         });
         cx.spawn(async move |this, cx| {
@@ -643,12 +645,18 @@ impl RunPage {
         if job == Job::Test {
             // Tests run through the test store, so the list fills in; asked
             // here, they are this project's.
-            self.tests.update(cx, |store, cx| {
+            let listed = self.tests.update(cx, |store, cx| {
                 store.ensure_root(&root, cx);
-                store.run(test_store::Request::All, cx)
+                store.is_detecting() || !store.projects.is_empty()
             });
-            self.show_tab(BottomTab::Tests, window, cx);
-            return;
+            if listed {
+                self.tests.update(cx, |store, cx| store.run(test_store::Request::All, cx));
+                self.show_tab(BottomTab::Tests, window, cx);
+                return;
+            }
+            // No runner found tests (a CMake project with no build folder
+            // yet): the build system's own test command runs as a task.
+            // Once it has configured the project, the list fills in.
         }
         build::start(job, root, cx);
         self.show_output(OutputSource::Task, window, cx);
@@ -994,11 +1002,11 @@ pub fn reveal(workspace: &Workspace, path: &Path, line: u32, col: u32, reload: b
 /// place).
 pub fn debug_status(cx: &App) -> Option<(SharedString, bool)> {
     let store = debugger::store::read(cx)?;
-    let paused = store.live()?.is_paused();
+    let live = store.live()?;
+    let paused = live.is_paused();
     let agent = debugger::driver::agent(store, cx).filter(|agent| !agent.taken).map(|agent| agent.name);
-    let label = program::run_label(cx);
-    let name = label.as_deref().and_then(|label| label.split(" · ").next()).unwrap_or("the program");
-    Some((debug_words(agent.as_deref(), name, paused).into(), paused))
+    // The session's own program: Run's target follows the project shown.
+    Some((debug_words(agent.as_deref(), &live.config.name, paused).into(), paused))
 }
 
 /// "Debugging dove", "Tester is debugging", and " · paused" after either.
@@ -1099,6 +1107,18 @@ impl Render for RunPage {
     }
 }
 
+/// Build, Test and Check's rows, one per command: the first job running a
+/// command keeps it.
+fn distinct_jobs(jobs: impl IntoIterator<Item = (Job, SharedString)>) -> Vec<(Job, SharedString)> {
+    let mut rows: Vec<(Job, SharedString)> = Vec::new();
+    for (job, command) in jobs {
+        if !rows.iter().any(|(_, shown)| *shown == command) {
+            rows.push((job, command));
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1126,5 +1146,25 @@ mod tests {
         assert_eq!(stop_scroll((60., 80.), view, 40.), -40.);
         // A view a line and a half high keeps the line itself.
         assert_eq!(stop_scroll((120., 140.), (100., 130.), 40.), 20.);
+    }
+
+    /// CMake's Check is its build: the row shows once, as Build.
+    #[test]
+    fn a_check_that_is_the_build_is_listed_once() {
+        let rows = |jobs: &[(Job, &'static str)]| distinct_jobs(jobs.iter().map(|(job, command)| (*job, SharedString::new_static(command))));
+        let cmake = [(Job::Build, "cmake --build build -j 24"), (Job::Test, "ctest --test-dir build"), (Job::Check, "cmake --build build -j 24")];
+        assert_eq!(rows(&cmake), [(Job::Build, SharedString::from("cmake --build build -j 24")), (Job::Test, SharedString::from("ctest --test-dir build"))]);
+        let cargo = [(Job::Build, "cargo build"), (Job::Test, "cargo test"), (Job::Check, "cargo check")];
+        assert_eq!(rows(&cargo).len(), 3);
+    }
+
+    /// A paused session of cpp-cmake's `dirsize` keeps its name while
+    /// rust-cli (Run's target `wc2`) shows.
+    #[test]
+    fn a_debug_session_keeps_its_programs_name() {
+        let title = |name: &str, label: Option<&str>| program::session_title(name, label).to_string();
+        assert_eq!(title("dirsize", Some("wc2 · debug build")), "dirsize");
+        assert_eq!(title("dirsize", Some("dirsize · debug build")), "dirsize · debug build");
+        assert_eq!(title("dirsize", None), "dirsize");
     }
 }
