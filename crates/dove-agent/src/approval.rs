@@ -199,16 +199,11 @@ impl ApprovalPolicy {
         self.session_grants.lock().unwrap_or_else(PoisonError::into_inner).contains(tool)
     }
 
-    /// Allow every call that reaches the internet for the rest of the
-    /// session (Any website, for this task only).
-    pub fn grant_internet(&self) {
-        self.grant(INTERNET_GRANT);
-    }
-
     /// The policy of a new session: these policies, its own mode not yet
-    /// picked (one session's Ask or Always allow is not another's).
+    /// picked and nothing granted yet (one session's Ask or Always allow,
+    /// or "Any command, for this task only", is not another's).
     pub fn for_session(&self) -> Self {
-        Self { session_mode: Arc::default(), ..self.clone() }
+        Self { session_mode: Arc::default(), session_grants: Arc::default(), ..self.clone() }
     }
 
     /// The policy of a worker that works in its own copy of the project
@@ -357,8 +352,9 @@ impl ApprovalPolicy {
     }
 }
 
-/// The session grant of every call that reaches the internet.
-const INTERNET_GRANT: &str = "\u{1}internet";
+/// The session grant of every call that reaches the internet (Any website,
+/// for this task only).
+pub(crate) const INTERNET_GRANT: &str = "\u{1}internet";
 
 /// Why a change to what agents may do asks, whatever is allowed.
 pub const RULES_REASON: &str = "This changes what agents may do without asking.";

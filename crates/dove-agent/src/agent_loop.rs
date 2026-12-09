@@ -1132,6 +1132,7 @@ impl Agent {
                 (self.emit)(Event::Title(title));
             }
             self.restore_approval_mode(&info.id);
+            self.restore_grants(&info.id);
             match self.log.context() {
                 Ok(found) => context = found,
                 Err(error) => self.notice(NoticeLevel::Error, format!("Can't rebuild the session: {error:#}")),
@@ -1215,6 +1216,26 @@ impl Agent {
             self.policy.set_session_mode(kept);
         }
         (self.emit)(Event::ApprovalMode(kept.map(|mode| mode.name().into())));
+    }
+
+    /// A resumed session allows again what its task allowed "for this task
+    /// only" before the quit, it and every agent it brings back.
+    fn restore_grants(&self, session: &str) {
+        let Log::Store { store, .. } = &self.log else { return };
+        match store.grants(session) {
+            Ok(grants) => grants.iter().for_each(|grant| self.policy.grant(grant)),
+            Err(error) => log::warn!("can't read what the session allowed: {error:#}"),
+        }
+    }
+
+    /// Keep a grant "for this task only" with the session, so the task
+    /// still has it when reopened after a quit.
+    fn keep_grant(&self, grant: &str) {
+        if let Log::Store { store, session: Some(id), .. } = &self.log
+            && let Err(error) = store.add_grant(id, grant)
+        {
+            log::warn!("can't keep what the session allowed: {error:#}");
+        }
     }
 
     /// Show a resumed branch: user, thinking and assistant items, tool calls
@@ -4654,11 +4675,9 @@ impl Agent {
                             // reaching the internet, not the tool (a `bash`
                             // grant would let any command run unasked).
                             let request = crate::permissions::request::describe(&target, &target_args, Tier::Exec, None, None);
-                            if request.kind == dove_agent_model::RequestKind::Internet {
-                                self.policy.grant_internet();
-                            } else {
-                                self.policy.grant(&target);
-                            }
+                            let grant = if request.kind == dove_agent_model::RequestKind::Internet { crate::approval::INTERNET_GRANT } else { target.as_str() };
+                            self.policy.grant(grant);
+                            self.keep_grant(grant);
                         }
                         // The user's own version of the command runs
                         // instead, wherever the call carries it (a `tool`

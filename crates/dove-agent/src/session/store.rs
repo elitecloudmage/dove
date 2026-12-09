@@ -40,7 +40,9 @@ const RUN_TABLES: [&str; 5] = ["message_recipients", "messages", "flock_tasks", 
 /// `session_id`; the app's one-shot AI actions: of none, named by
 /// `label`), so Settings › Spending counts them; `session_modes` the
 /// approval mode a chat runs on (its task's Ask or Always allow), so it
-/// goes on with it when reopened.
+/// goes on with it when reopened; `session_grants` what its task allowed
+/// "for this task only" (a tool, or the internet), so a reopened chat
+/// doesn't ask again.
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
     id                TEXT PRIMARY KEY,
@@ -115,6 +117,12 @@ CREATE TABLE IF NOT EXISTS usage_asides (
 CREATE TABLE IF NOT EXISTS session_modes (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     mode       TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_grants (
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    tool       TEXT NOT NULL,
+    PRIMARY KEY (session_id, tool)
 );
 ";
 
@@ -424,6 +432,21 @@ impl SessionStore {
             .db()
             .query_row("SELECT mode FROM session_modes WHERE session_id = ?1", [session], |row| row.get(0))
             .optional()?)
+    }
+
+    /// Keep that `session` allows `tool` for the rest of it ("Any command,
+    /// for this task only"), so it still does when reopened after a quit.
+    pub fn add_grant(&self, session: &str, tool: &str) -> anyhow::Result<()> {
+        self.db().execute("INSERT OR IGNORE INTO session_grants (session_id, tool) VALUES (?1, ?2)", params![session, tool])?;
+        Ok(())
+    }
+
+    /// What `session` allows for the rest of it, as [`Self::add_grant`] kept.
+    pub fn grants(&self, session: &str) -> anyhow::Result<Vec<String>> {
+        let db = self.db();
+        let mut statement = db.prepare("SELECT tool FROM session_grants WHERE session_id = ?1 ORDER BY tool")?;
+        let grants = statement.query_map([session], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(grants)
     }
 
     /// The newest non-empty sessions in `cwd`.
@@ -1481,6 +1504,24 @@ mod tests {
         store.delete(&s).unwrap();
         let left: i64 = store.db().query_row("SELECT COUNT(*) FROM session_modes", [], |row| row.get(0)).unwrap();
         assert_eq!(left, 0, "a deleted chat's mode goes with it");
+    }
+
+    /// "Any command, for this task only" is the chat's, not the process's:
+    /// reopened after a quit, it still allows it.
+    #[test]
+    fn a_chat_keeps_what_it_allowed_for_the_task() {
+        let store = memory();
+        let s = store.create(Path::new("/work")).unwrap().id;
+        let other = store.create(Path::new("/work")).unwrap().id;
+        assert!(store.grants(&s).unwrap().is_empty());
+        store.add_grant(&s, "bash").unwrap();
+        store.add_grant(&s, "bash").unwrap();
+        store.add_grant(&s, "edit").unwrap();
+        assert_eq!(store.grants(&s).unwrap(), ["bash", "edit"]);
+        assert!(store.grants(&other).unwrap().is_empty(), "another chat asks for itself");
+        store.delete(&s).unwrap();
+        let left: i64 = store.db().query_row("SELECT COUNT(*) FROM session_grants", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0, "a deleted chat's grants go with it");
     }
 
     #[test]
