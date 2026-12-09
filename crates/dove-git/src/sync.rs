@@ -1042,16 +1042,23 @@ fn ignore_pattern(path: &str) -> String {
     out
 }
 
+/// `text` with `entry` on a line of its own at the end, unless a line already
+/// says it. The new line ends the way the file's lines do: CRLF in a file
+/// that has CRLF, and with no ending after it when the file had none.
 fn ignored(text: &str, entry: &str) -> String {
     if text.lines().any(|line| line.trim() == entry.trim()) {
         return text.to_owned();
     }
-    let mut out = text.to_owned();
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
+    let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(text.len() + entry.len() + 2 * ending.len());
+    out.push_str(text);
+    if text.is_empty() || text.ends_with('\n') {
+        out.push_str(entry);
+        out.push_str(ending);
+    } else {
+        out.push_str(ending);
+        out.push_str(entry);
     }
-    out.push_str(entry);
-    out.push('\n');
     out
 }
 
@@ -1542,8 +1549,12 @@ mod tests {
     #[test]
     fn ignoring_adds_one_line_once() {
         assert_eq!(ignored("", "/Cargo.lock"), "/Cargo.lock\n");
-        assert_eq!(ignored("/target", "/Cargo.lock"), "/target\n/Cargo.lock\n");
+        assert_eq!(ignored("/target\n", "/Cargo.lock"), "/target\n/Cargo.lock\n");
+        assert_eq!(ignored("/target", "/Cargo.lock"), "/target\n/Cargo.lock");
         assert_eq!(ignored("/Cargo.lock\n", "/Cargo.lock"), "/Cargo.lock\n");
+        assert_eq!(ignored("/Cargo.lock\r\n", "/Cargo.lock"), "/Cargo.lock\r\n");
+        assert_eq!(ignored("target/\r\n*.log\r\n", "/Cargo.lock"), "target/\r\n*.log\r\n/Cargo.lock\r\n");
+        assert_eq!(ignored("target/\r\n*.log", "/Cargo.lock"), "target/\r\n*.log\r\n/Cargo.lock");
         let remotes = [("origin".to_owned(), "git@github.com:x/y.git".to_owned())];
         assert_eq!(merged_name("Merge branch 'main' of github.com:x/y\n", &remotes), "main");
         assert_eq!(merged_name("Merge branch 'main' of git@github.com:x/y\n", &remotes), "origin/main");
