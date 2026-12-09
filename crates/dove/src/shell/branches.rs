@@ -388,6 +388,35 @@ pub struct Merged {
     pub kept: Vec<String>,
 }
 
+/// A task branch and the branch it started from both changed the same
+/// lines of `files`: the merge stopped, and nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Conflict {
+    pub branch: String,
+    pub base: String,
+    pub files: Vec<String>,
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} wasn't merged into {}: both changed {}. Nothing changed.", self.branch, self.base, self.files.join(", "))
+    }
+}
+
+impl std::error::Error for Conflict {}
+
+impl Conflict {
+    /// What the task is asked so that it merges next time: bring the
+    /// branch it started from in and settle the conflicts on its own.
+    pub fn ask(&self) -> String {
+        format!(
+            "Merging into {base} stopped on conflicts in {files}. Merge {base} into this branch, resolve those conflicts so both changes still work, and commit the merge.",
+            base = self.base,
+            files = self.files.join(", ")
+        )
+    }
+}
+
 /// Merge the task worktree at `tree` into the branch it started from:
 /// what it left uncommitted is committed first (as `message`), the merge
 /// runs where that branch is checked out (else only a fast-forward is
@@ -398,7 +427,8 @@ pub struct Merged {
 /// one changed since (or no starting state was kept), the merge stops
 /// before it begins ([`task_start::ChangedSince`]), unless `keep_mine`:
 /// then yours are kept as `<file>.orig`. Nothing changes when the merge
-/// stops on a conflict: what was set aside is put back.
+/// stops on a conflict ([`Conflict`], naming the files both changed):
+/// what was set aside is put back.
 pub fn merge_task_branch(tree: &Path, message: &str, keep_mine: bool) -> Result<Merged> {
     let tree = &top(tree)?;
     let task = task_branch(tree)?.ok_or_else(|| anyhow!("The task isn't on a branch of its own"))?;
@@ -422,9 +452,15 @@ pub fn merge_task_branch(tree: &Path, message: &str, keep_mine: bool) -> Result<
             let set = same.iter().map(|path| (path, false)).chain(changed.iter().map(|path| (path, true))).try_for_each(|(path, keep)| aside.set_aside(path, keep));
             let merged = set.and_then(|()| git_checked(checkout, &["merge", "--no-edit", branch]).map(drop));
             if let Err(err) = merged {
+                // Read before the abort clears them: the files both changed.
+                let files: Vec<String> = git(checkout, &["diff", "--name-only", "--diff-filter=U"]).map(|out| out.lines().map(str::to_owned).collect()).unwrap_or_default();
                 let _ = git(checkout, &["merge", "--abort"]);
                 let restored = aside.restore();
-                let err = anyhow!("{branch} couldn't be merged into {base}, nothing changed: {err}");
+                let err = if files.is_empty() {
+                    anyhow!("{branch} couldn't be merged into {base}, nothing changed: {err}")
+                } else {
+                    Conflict { branch: branch.clone(), base: base.clone(), files }.into()
+                };
                 return Err(match restored {
                     Ok(()) => err,
                     Err(restore) => err.context(restore.to_string()),
@@ -845,8 +881,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// A merge that stops on a conflict changes nothing; Discard throws
-    /// the branch and its worktree away and leaves the start as it was.
+    /// A merge that stops on a conflict changes nothing and names the
+    /// files both changed; Discard throws the branch and its worktree away
+    /// and leaves the start as it was.
     #[test]
     fn a_conflicting_merge_changes_nothing_and_discard_removes_the_branch() {
         let (base, repo, trees) = task_repo("task-conflict");
@@ -854,8 +891,10 @@ mod tests {
         commit(&tree, "a.txt", "task\n");
         commit(&repo, "a.txt", "main\n");
         let head = git(&repo, &["rev-parse", "HEAD"]).unwrap();
-        let err = merge_task_branch(&tree, "clash", false).unwrap_err().to_string();
-        assert!(err.contains("couldn't be merged into main"), "{err}");
+        let err = merge_task_branch(&tree, "clash", false).unwrap_err();
+        let conflict = err.downcast_ref::<Conflict>().expect("a conflict");
+        assert_eq!(conflict, &Conflict { branch: "task/clash".into(), base: "main".into(), files: vec!["a.txt".into()] });
+        assert_eq!(err.to_string(), "task/clash wasn't merged into main: both changed a.txt. Nothing changed.");
         assert_eq!(git(&repo, &["rev-parse", "HEAD"]).unwrap(), head);
         assert!(git(&repo, &["status", "--porcelain"]).unwrap().trim().is_empty(), "the merge was aborted");
         assert!(tree.exists() && branch_exists(&repo, "task/clash"));
@@ -960,8 +999,8 @@ mod tests {
         // `main` moves on in a way the task's commit conflicts with.
         std::fs::write(repo.join("a.txt"), "main\n").unwrap();
         git_checked(&repo, &["commit", "-q", "-m", "main", "a.txt"]).unwrap();
-        let err = merge_task_branch(&tree, "Min length 2", false).unwrap_err().to_string();
-        assert!(err.contains("couldn't be merged into main"), "{err}");
+        let err = merge_task_branch(&tree, "Min length 2", false).unwrap_err();
+        assert_eq!(err.downcast_ref::<Conflict>().map(|conflict| conflict.files.clone()), Some(vec!["a.txt".to_owned()]), "{err}");
         assert_eq!(std::fs::read_to_string(repo.join("word_freq.py")).unwrap(), "one\ntwo\n");
         assert_eq!(std::fs::read_to_string(repo.join("README.md")).unwrap(), "readme\nmore\n");
         assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "main\n");

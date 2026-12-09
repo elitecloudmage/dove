@@ -151,7 +151,9 @@ fn read(session: &Entity<AgentSession>, cx: &mut App) {
 /// changes committed first, as the task's title), then remove its worktree
 /// and branch: the task is done, "Merged". When files of yours the merge
 /// would write over changed since the task started, it asks first whether
-/// to keep yours as `<file>.orig` and merge.
+/// to keep yours as `<file>.orig` and merge. When the merge stops on a
+/// conflict, it names the files and offers to ask the task to merge the
+/// branch it started from into its own.
 pub fn merge(session: &Entity<AgentSession>, window: &mut Window, cx: &mut App) {
     merge_keeping(session, false, window, cx);
 }
@@ -176,10 +178,17 @@ fn merge_keeping(session: &Entity<AgentSession>, keep_mine: bool, window: &mut W
                     };
                     crate::workspace::notify(window, cx, NoticeLevel::Success, format!("Merged {} into {}{kept}", branch.branch, merged.base));
                 }
-                Err(err) => match err.downcast_ref::<crate::shell::task_start::ChangedSince>() {
-                    Some(changed) if !keep_mine => ask_keep_mine(&session, changed, window, cx),
-                    _ => crate::workspace::notify(window, cx, NoticeLevel::Error, format!("{err:#}")),
-                },
+                Err(err) => {
+                    if let Some(changed) = err.downcast_ref::<crate::shell::task_start::ChangedSince>()
+                        && !keep_mine
+                    {
+                        ask_keep_mine(&session, changed, window, cx);
+                    } else if let Some(conflict) = err.downcast_ref::<branches::Conflict>() {
+                        ask_to_merge_base(&session, conflict, window, cx);
+                    } else {
+                        crate::workspace::notify(window, cx, NoticeLevel::Error, format!("{err:#}"));
+                    }
+                }
             });
         })
         .detach();
@@ -198,6 +207,29 @@ fn ask_keep_mine(session: &Entity<AgentSession>, changed: &crate::shell::task_st
         .spawn(cx, async move |cx| {
             if answer.await == Some(0) {
                 let _ = cx.update(|window, cx| merge_keeping(&session, true, window, cx));
+            }
+        })
+        .detach();
+}
+
+/// The merge stopped on conflicts and nothing changed: say which files both
+/// changed, and offer to ask the task to merge the branch it started from
+/// into its own and resolve them, so the next Merge goes through.
+fn ask_to_merge_base(session: &Entity<AgentSession>, conflict: &branches::Conflict, window: &mut Window, cx: &mut App) {
+    let answer = crate::chrome::confirm::Confirm::new(format!("{} wasn't merged", conflict.branch))
+        .detail(format!(
+            "It and {base} both changed {files}, so nothing was merged and nothing changed. The task can merge {base} into its branch and resolve the conflicts; then merge it again.",
+            base = conflict.base,
+            files = conflict.files.join(", ")
+        ))
+        .choice(format!("Ask the task to merge {}", conflict.base))
+        .cancel("Not now")
+        .ask(window, cx);
+    let (session, ask) = (session.clone(), conflict.ask());
+    window
+        .spawn(cx, async move |cx| {
+            if answer.await == Some(0) {
+                let _ = cx.update(|_, cx| crate::ai::queue::send_or_wait(&session, ask, Vec::new(), cx));
             }
         })
         .detach();
