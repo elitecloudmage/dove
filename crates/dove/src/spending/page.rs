@@ -31,6 +31,44 @@ pub fn open(window: &mut Window, cx: &mut App) {
     });
 }
 
+/// Open Spending with "Set prices" open, where a model without a price gets
+/// one.
+pub fn open_prices(window: &mut Window, cx: &mut App) {
+    ui(cx).pricing = true;
+    cx.refresh_windows();
+    open(window, cx);
+}
+
+/// "Set a price": opens the prices under Custom models.
+fn set_a_price(id: &'static str, t: &Tokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .control(accesskit::Role::Link, "Set a price", t)
+        .flex_none()
+        .text_size(px(11.5))
+        .line_height(px(14.))
+        .text_color(t.blue)
+        .cursor_pointer()
+        .hover(|this| this.underline())
+        .on_click(|_, window, cx| open_prices(window, cx))
+        .child("Set a price")
+}
+
+/// Under today's total and beside the daily limit, while models answered
+/// today without a price: "1 model not priced isn't counted · Set a price".
+fn unpriced_note(id: &'static str, cx: &App, t: &Tokens) -> Option<Div> {
+    let count = super::unpriced_today(cx);
+    (count > 0).then(|| {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .child(kit_tag(format!("{} isn't counted", super::not_priced(count)), t))
+            .child(set_a_price(id, t))
+    })
+}
+
 /// What the page keeps between frames.
 #[derive(Default)]
 struct Ui {
@@ -138,7 +176,8 @@ pub fn summary(_: &RowCx, _: &mut Window, cx: &mut App) -> AnyElement {
                     .child(small(match limit {
                         Some(limit) => format!("of your {} limit", super::usd_short(limit)),
                         None => "No daily limit".into(),
-                    })),
+                    }))
+                    .children(unpriced_note("spend-today-unpriced", cx, &t)),
                 &t,
             ),
         )
@@ -390,8 +429,8 @@ fn line_row(line: &Line, ix: usize, by: By, highest: f64, hue: Hsla, names: &[(S
         .into_any_element()
 }
 
-/// The yellow "⚠ price unknown" tag.
-fn kit_tag(text: &'static str, t: &Tokens) -> Div {
+/// A yellow "⚠ price unknown" tag.
+fn kit_tag(text: impl Into<SharedString>, t: &Tokens) -> Div {
     div()
         .flex()
         .flex_none()
@@ -401,7 +440,7 @@ fn kit_tag(text: &'static str, t: &Tokens) -> Div {
         .rounded(px(4.))
         .bg(with_alpha(t.yellow, 0x29))
         .child(Icon::new(IconName::TriangleAlert).size(px(10.)).text_color(t.yellow))
-        .child(div().text_size(px(10.5)).line_height(px(14.)).text_color(t.yellow).child(text))
+        .child(div().text_size(px(10.5)).line_height(px(14.)).text_color(t.yellow).child(text.into()))
 }
 
 // ----- The limits' steppers -----
@@ -482,8 +521,16 @@ fn limit_name(unit: &str) -> &'static str {
     if unit == "a day" { "daily limit" } else { "limit per task" }
 }
 
+/// The daily limit's stepper, beside what it can't count: today's answers
+/// from models without a price.
 pub fn daily_stepper(row: &RowCx, _: &mut Window, cx: &mut App) -> AnyElement {
-    money_stepper(row, "a day", cx)
+    let t = tokens(cx);
+    let note = super::daily_setting().and_then(|_| unpriced_note("spend-limit-unpriced", cx, &t));
+    let stepper = money_stepper(row, "a day", cx);
+    match note {
+        Some(note) => div().flex().items_center().gap(px(10.)).child(note).child(stepper).into_any_element(),
+        None => stepper,
+    }
 }
 
 pub fn task_stepper(row: &RowCx, _: &mut Window, cx: &mut App) -> AnyElement {

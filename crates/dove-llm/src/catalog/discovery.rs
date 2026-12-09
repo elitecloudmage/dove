@@ -319,7 +319,7 @@ pub fn discover(server: &Server, env: &dyn Fn(&str) -> Option<String>) -> anyhow
                 efforts: vec![Effort::Low, Effort::Medium, Effort::High],
                 budgets: None,
             }),
-            pricing: Pricing::default(),
+            pricing: found.pricing.unwrap_or_default(),
             compat: compat.clone(),
             headers: Vec::new(),
         });
@@ -352,6 +352,30 @@ struct Found {
     max_tokens: Option<u32>,
     images: bool,
     reasoning: bool,
+    /// The price the list gives it, if any.
+    pricing: Option<Pricing>,
+}
+
+/// A model list's `pricing` in US dollars per 1M tokens, as CoralBricks
+/// lists it: `{"currency": "USD", "unit": "per_1m_tokens", "input": "0.19",
+/// "output": "0.60", "cached_input": "0.008", "cache_write": "0.00"}`
+/// (numbers or strings). A cache write of 0 means written tokens pay the
+/// input price ("There is no cache write"). Another unit or currency, or no
+/// input and output price, is no price.
+fn list_pricing(entry: &Json) -> Option<Pricing> {
+    let pricing = entry.get("pricing")?;
+    let text = |key: &str| pricing.get(key).and_then(Json::as_str);
+    if text("unit") != Some("per_1m_tokens") || text("currency").is_some_and(|currency| !currency.eq_ignore_ascii_case("usd")) {
+        return None;
+    }
+    let rate = |key: &str| {
+        let value = pricing.get(key)?;
+        value.as_f64().or_else(|| value.as_str()?.trim().parse().ok()).filter(|rate: &f64| rate.is_finite() && *rate >= 0.)
+    };
+    let (input, output) = (rate("input")?, rate("output")?);
+    let cache_read = rate("cached_input").or_else(|| rate("cache_read")).unwrap_or(input);
+    let cache_write = rate("cache_write").filter(|rate| *rate > 0.).unwrap_or(input);
+    Some(Pricing { input, output, cache_read, cache_write })
 }
 
 fn positive(value: Option<&Json>) -> Option<u32> {
@@ -375,7 +399,7 @@ impl Found {
             .or_else(|| positive(entry.get("max_completion_tokens")))
             .or_else(|| positive(entry.get("top_provider").and_then(|top| top.get("max_completion_tokens"))))
             .or_else(|| positive(entry.get("max_tokens")));
-        Self { context_window, max_tokens, images: false, reasoning: false }
+        Self { context_window, max_tokens, images: false, reasoning: false, pricing: list_pricing(entry) }
     }
 
     fn from_lm_studio(entry: &Json) -> Self {
@@ -388,7 +412,7 @@ impl Found {
         let capabilities = strings(entry.get("capabilities"));
         let images = entry.get("type").and_then(Json::as_str) == Some("vlm")
             || capabilities.iter().any(|cap| cap == "vision" || cap == "image");
-        Self { context_window, max_tokens: None, images, reasoning: capabilities.iter().any(|cap| cap == "reasoning") }
+        Self { context_window, max_tokens: None, images, reasoning: capabilities.iter().any(|cap| cap == "reasoning"), pricing: None }
     }
 
     fn merge(&mut self, other: Found) {
@@ -396,6 +420,9 @@ impl Found {
         self.max_tokens = other.max_tokens.or(self.max_tokens);
         self.images |= other.images;
         self.reasoning |= other.reasoning;
+        if other.pricing.is_some() {
+            self.pricing = other.pricing;
+        }
     }
 }
 
@@ -439,6 +466,7 @@ fn ollama_show(agent: &ureq::Agent, server: &Server, id: &str) -> Option<OllamaS
             max_tokens: None,
             images: capabilities.iter().any(|cap| cap == "vision"),
             reasoning: capabilities.iter().any(|cap| cap == "thinking"),
+            pricing: None,
         },
     })
 }
@@ -623,5 +651,28 @@ pub(super) mod tests {
         assert!(pro.pricing.input > 0.0);
         let new = models.iter().find(|model| model.id.as_ref() == "deepseek-v9").unwrap();
         assert_eq!((new.api, new.base_url.as_ref()), (Api::OpenAiChat, "https://api.deepseek.com"));
+    }
+
+    /// A list that gives its models' prices (CoralBricks' `/v1/models`)
+    /// prices them: a model it lists is never counted as $0 for want of a
+    /// bundled row. Other shapes give no price.
+    #[test]
+    fn a_model_list_with_prices_prices_its_models() {
+        let list = r#"{"data":[
+            {"id":"flash","pricing":{"currency":"USD","unit":"per_1m_tokens","input":"0.19","output":"0.60","cached_input":"0.008","cache_write":"0.00"}},
+            {"id":"numbers","pricing":{"unit":"per_1m_tokens","input":1,"output":2,"cache_write":1.25}},
+            {"id":"per-token","pricing":{"prompt":"0.0000003","completion":"0.0000012"}},
+            {"id":"euros","pricing":{"currency":"EUR","unit":"per_1m_tokens","input":"1","output":"2"}},
+            {"id":"bare"}
+        ]}"#;
+        let base = serve(vec![("GET /v1/models", list.to_owned())]);
+        let server = Server::new("scratch-list", Kind::ModelsList, &base, Api::OpenAiChat, None, None);
+        let models = discover(&server, &|_| None).unwrap();
+        let price = |id: &str| models.iter().find(|model| model.id.as_ref() == id).unwrap().pricing.clone();
+        assert_eq!(price("flash"), Pricing { input: 0.19, output: 0.6, cache_read: 0.008, cache_write: 0.19 }, "no cache write: written tokens pay the input price");
+        assert_eq!(price("numbers"), Pricing { input: 1., output: 2., cache_read: 1., cache_write: 1.25 });
+        for unpriced in ["per-token", "euros", "bare"] {
+            assert_eq!(price(unpriced), Pricing::default(), "{unpriced}");
+        }
     }
 }

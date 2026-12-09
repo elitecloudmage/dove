@@ -16,10 +16,17 @@ use crate::{
     theme::{Tokens, tokens},
 };
 
-/// The status bar's item: "$3.12 today", once anything was spent today.
+/// The status bar's item: "$3.12 today", once anything was spent today;
+/// "$0.00 today · 1 model not priced" while models answered without a price
+/// (counted as $0, so the daily limit can't see them).
 pub fn status_text(cx: &App) -> Option<SharedString> {
     let spent = super::today(cx);
-    (spent > 0.).then(|| format!("{} today", super::usd(spent)).into())
+    let unpriced = super::unpriced_today(cx);
+    let text = format!("{} today", super::usd(spent));
+    match unpriced {
+        0 => (spent > 0.).then(|| text.into()),
+        count => Some(format!("{text} · {}", super::not_priced(count)).into()),
+    }
 }
 
 /// The popover's width.
@@ -36,6 +43,7 @@ pub fn render_today(popups: WeakEntity<ShellPopups>, cx: &mut App) -> AnyElement
     let uses = super::uses(cx);
     let spent = super::total(uses, today, today);
     let tasks = super::tasks_today(uses, today);
+    let unpriced = super::unpriced(uses, today);
     let limit = super::daily_limit(cx);
     let share = limit.map_or(0., |limit| (spent / limit).min(1.)) as f32;
     let warn = f64::from(crate::settings::store::get::<i32>(super::ids::WARN, None)) / 100.;
@@ -95,6 +103,39 @@ pub fn render_today(popups: WeakEntity<ShellPopups>, cx: &mut App) -> AnyElement
                 )
                 .when(limit.is_some(), |this| {
                     this.child(div().w_full().h(px(4.)).rounded(px(2.)).bg(t.veil(0x1a)).child(div().h_full().w(relative(share)).rounded(px(2.)).bg(fill)))
+                })
+                .when(unpriced > 0, |this| {
+                    let price_popups = popups.clone();
+                    this.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(Icon::new(IconName::TriangleAlert).size(px(12.)).text_color(t.yellow))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.))
+                                    .text_color(t.text_secondary)
+                                    .child(format!("{}: counted as $0, the limit can't see it", super::not_priced(unpriced))),
+                            )
+                            .child(
+                                div()
+                                    .id("spend-today-set-price")
+                                    .control(accesskit::Role::Link, "Set a price", &t)
+                                    .flex_none()
+                                    .text_size(px(12.))
+                                    .text_color(t.blue)
+                                    .cursor_pointer()
+                                    .hover(|this| this.underline())
+                                    .on_click(move |_, window, cx| {
+                                        let _ = price_popups.update(cx, |popups, cx| popups.close(window, cx));
+                                        super::page::open_prices(window, cx);
+                                    })
+                                    .child("Set a price"),
+                            ),
+                    )
                 }),
         )
         .child(

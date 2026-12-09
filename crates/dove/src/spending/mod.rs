@@ -404,6 +404,24 @@ pub fn month_total(cx: &App) -> Option<f64> {
     Some(months(&spend.uses, Local::now().date_naive()).0)
 }
 
+/// How many models answered on `day` with no price known: their answers
+/// count as $0, so today's total and the daily limit leave them out.
+pub fn unpriced(uses: &[Use], day: NaiveDate) -> usize {
+    let models: HashSet<(&str, &str)> =
+        uses.iter().filter(|used| used.unknown && used.at.date_naive() == day).map(|used| (used.provider.as_str(), used.model.as_str())).collect();
+    models.len()
+}
+
+/// [`unpriced`] today.
+pub fn unpriced_today(cx: &App) -> usize {
+    unpriced(uses(cx), Local::now().date_naive())
+}
+
+/// "1 model not priced", "2 models not priced".
+pub fn not_priced(count: usize) -> String {
+    format!("{count} model{} not priced", if count == 1 { "" } else { "s" })
+}
+
 /// What `uses` cost from day `from` to day `to`, both included.
 pub fn total(uses: &[Use], from: NaiveDate, to: NaiveDate) -> f64 {
     uses.iter().filter(|used| (from..=to).contains(&used.at.date_naive())).map(|used| used.cost).sum::<f64>() + 0.
@@ -723,6 +741,19 @@ mod tests {
         let tasks = tasks_today(&uses, today);
         assert_eq!(tasks.iter().map(|(task, _, flow, _)| (task.as_str(), *flow)).collect::<Vec<_>>(), [("b", true), ("a", false)]);
         assert!((tasks[1].3 - 0.8).abs() < 1e-9);
+    }
+
+    /// Today's models without a price are named once each, whatever their
+    /// answers; other days' and priced ones don't count.
+    #[test]
+    fn models_without_a_price_today_are_counted_once() {
+        let unknown = |day, model: &str| Use { unknown: true, ..used(day, "a", None, model, 0.) };
+        let uses = [unknown(10, "flash"), unknown(10, "flash"), unknown(10, "lite"), unknown(9, "old"), used(10, "b", None, "opus", 1.)];
+        let today = NaiveDate::from_ymd_opt(2026, 3, 10).unwrap();
+        assert_eq!(unpriced(&uses, today), 2);
+        assert_eq!(unpriced(&uses[3..], today), 0);
+        assert_eq!(not_priced(1), "1 model not priced");
+        assert_eq!(not_priced(2), "2 models not priced");
     }
 
     /// The per-task limit counts the task's workers, not only its lead.

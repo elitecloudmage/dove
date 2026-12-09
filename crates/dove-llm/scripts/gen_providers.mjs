@@ -250,6 +250,31 @@ const HEADERS_HOOKS = {
 	coreweave: "coreweave-project",
 };
 
+/** Models a provider serves that the upstream doesn't bundle, with the
+ * prices the provider publishes (each with where they were read), in the
+ * upstream's row shape. An upstream row of the same id wins. */
+const EXTRA_MODELS = {
+	coralbricks: [
+		// Standard tier, read 2026-12-09 from https://www.coralbricks.ai/pricing and
+		// https://inference.coralbricks.ai/v1/models: $0.19 input, $0.008 cached
+		// read, $0.60 output per 1M tokens; no cache write (written tokens pay
+		// the input price).
+		{
+			id: "deepseek-v4.1-flash",
+			name: "DeepSeek V4.1 Flash Standard",
+			api: "openai-completions",
+			baseUrl: "https://inference.coralbricks.ai/v1",
+			contextWindow: 1048576,
+			maxTokens: 393216,
+			input: ["text", "image"],
+			reasoning: true,
+			thinking: { mode: "effort", efforts: ["low", "high", "max"] },
+			cost: { input: 0.19, output: 0.6, cacheRead: 0.008, cacheWrite: 0.19 },
+			compat: { maxTokensField: "max_tokens", thinkingFormat: "openai" },
+		},
+	],
+};
+
 /** The upstream's `wireModelIdMode`s (`fireworks-model-id.ts`,
  * `cline-pass-model-id.ts`): dove keys these rows by the id the gateway
  * serves, the same id discovery lists. */
@@ -389,7 +414,8 @@ for (const id of ids) {
 	const entry = rules.providers[id];
 	const auth = authById[id];
 	if (!entry && !auth) continue;
-	const rows = Object.values(allModels[id] ?? {}).filter(isChat);
+	const extra = (EXTRA_MODELS[id] ?? []).filter(row => !allModels[id]?.[row.id]);
+	const rows = [...Object.values(allModels[id] ?? {}), ...extra].filter(isChat);
 	const providerRoute = route(id, rows);
 	const spec = { id, name: NAMES[id] ?? auth?.name ?? entry?.discovery?.label ?? id };
 	const position = roster.indexOf(id);
