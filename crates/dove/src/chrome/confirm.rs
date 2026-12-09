@@ -388,10 +388,23 @@ impl ConfirmLayer {
         };
         // The keys that take this button: Enter the highlighted one's, Esc
         // the cancel one's.
-        let keys = [picked.then_some("Enter"), (index == shown.picker.cancel).then_some("Esc")];
+        let cancel = index == shown.picker.cancel;
+        let keys = [picked.then_some("Enter"), cancel.then_some("Esc")];
+        let shortcuts = match (picked, cancel) {
+            (true, true) => Some("Enter Escape"),
+            (true, false) => Some("Enter"),
+            (false, true) => Some("Escape"),
+            (false, false) => None,
+        };
         let drawn = self.buttons.clone();
         h_flex()
             .id(("confirm-choice", index))
+            // Focus stays on the card, and the highlighted button is the one
+            // a screen reader says is focused: the one Enter takes.
+            .role(accesskit::Role::Button)
+            .aria_label(choice.label.clone())
+            .when_some(shortcuts, |this, shortcuts| this.aria_keyshortcuts(shortcuts))
+            .when(picked, |this| this.aria_active_descendant())
             .relative()
             .flex_none()
             .h(px(28.))
@@ -490,6 +503,11 @@ impl Render for ConfirmLayer {
             .inset_0()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
+            // What holds the focus is the dialog a screen reader announces:
+            // the question, then what it says under it.
+            .role(accesskit::Role::AlertDialog)
+            .aria_label(shown.question.title.clone())
+            .when_some(shown.question.detail.clone(), |this, detail| this.aria_description(detail))
             .on_action(cx.listener(|this, _: &Accept, window, cx| this.press(Key::Enter, window, cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.press(Key::Escape, window, cx)))
             .on_action(cx.listener(|this, _: &NextChoice, window, cx| this.press(Key::Next, window, cx)))

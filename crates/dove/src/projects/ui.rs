@@ -172,6 +172,8 @@ pub fn head_with(icon: Option<AnyElement>, title: impl Into<SharedString>, tag: 
         .child(
             div()
                 .id("dialog-close")
+                .role(accesskit::Role::Button)
+                .aria_label("Close")
                 .flex_none()
                 .cursor_pointer()
                 .rounded(px(5.))

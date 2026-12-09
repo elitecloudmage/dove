@@ -293,6 +293,15 @@ impl CloseAgentsDialog {
         detail(choice, self.closing, &self.projects, dove_os::tray::lives_in_dock())
     }
 
+    /// What the dialog says under its title, a line each: what the close
+    /// does, the projects, the tasks waiting for a slot.
+    fn said(&self) -> String {
+        let mut said = vec![lead(self.closing, &self.projects)];
+        said.extend(rows(&self.projects));
+        said.extend(waiting_line(&self.waiting, self.resumes));
+        said.join("\n")
+    }
+
     /// Keep where `element` (id `id`) is drawn, for `state`.
     fn measured(&self, id: &'static str, element: Stateful<Div>) -> Stateful<Div> {
         let drawn = self.drawn.clone();
@@ -322,9 +331,6 @@ impl CloseAgentsDialog {
             }
             value
         };
-        let mut detail = vec![lead(self.closing, &self.projects)];
-        detail.extend(rows(&self.projects));
-        detail.extend(waiting_line(&self.waiting, self.resumes));
         let choices: Vec<Value> = self
             .choices()
             .into_iter()
@@ -332,7 +338,7 @@ impl CloseAgentsDialog {
             .collect();
         json!({
             "title": title(&self.projects),
-            "detail": detail.join("\n"),
+            "detail": self.said(),
             "buttons": [
                 at("close-agents-cancel", json!({ "label": "Cancel", "default": false, "cancel": true, "danger": false })),
                 at("close-agents-close", json!({ "label": button(self.closing, &self.projects), "default": true, "cancel": false, "danger": false })),
@@ -355,10 +361,19 @@ impl Render for CloseAgentsDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
         let this = cx.entity().downgrade();
-        let options = self.choices().into_iter().fold(div().flex().flex_col().gap(px(6.)), |column, choice| {
+        let group = div().id("close-agents-choices").role(accesskit::Role::RadioGroup).aria_label("What happens to the agents").flex().flex_col().gap(px(6.));
+        let options = self.choices().into_iter().fold(group, |column, choice| {
             let on = self.choice == choice;
             let option = div()
                 .id(choice_id(choice))
+                // Focus stays on the card, where Tab and the arrows move the
+                // choice: the picked one is what a screen reader says is
+                // focused.
+                .role(accesskit::Role::RadioButton)
+                .aria_label(choice.label())
+                .aria_description(self.detail(choice))
+                .aria_toggled(accesskit::Toggled::from(on))
+                .when(on, |this| this.aria_active_descendant())
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -386,7 +401,11 @@ impl Render for CloseAgentsDialog {
         let rows = rows(&self.projects);
         let remember = self.remember;
         let line = |text: String| div().text_size(px(12.5)).line_height(px(19.)).text_color(t.text_secondary).child(text);
+        let close = button(self.closing, &self.projects);
         ui::card("close-agents", 500., &t)
+            .role(accesskit::Role::AlertDialog)
+            .aria_label(title(&self.projects))
+            .aria_description(self.said())
             .key_context(confirm::CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &Accept, _, cx| this.close(cx)))
@@ -414,6 +433,9 @@ impl Render for CloseAgentsDialog {
                         "close-agents-remember",
                         div()
                             .id("close-agents-remember")
+                            .role(accesskit::Role::CheckBox)
+                            .aria_label("Don't ask again")
+                            .aria_toggled(accesskit::Toggled::from(remember))
                             .flex()
                             .items_center()
                             .gap(px(7.))
@@ -436,8 +458,22 @@ impl Render for CloseAgentsDialog {
                             .child(div().text_size(px(12.)).line_height(px(15.)).text_color(t.text_secondary).child("Don't ask again")),
                     ))
                     .child(div().flex_1())
-                    .child(self.measured("close-agents-cancel", ui::outline_btn("close-agents-cancel", "Cancel", None, &t).on_click(cx.listener(|_, _, _, cx| cx.emit(CloseAgentsEvent::Cancel)))))
-                    .child(self.measured("close-agents-close", ui::light_btn("close-agents-close", button(self.closing, &self.projects), None, &t).on_click(cx.listener(|this, _, _, cx| this.close(cx))))),
+                    .child(self.measured(
+                        "close-agents-cancel",
+                        ui::outline_btn("close-agents-cancel", "Cancel", None, &t)
+                            .role(accesskit::Role::Button)
+                            .aria_label("Cancel")
+                            .aria_keyshortcuts("Escape")
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CloseAgentsEvent::Cancel))),
+                    ))
+                    .child(self.measured(
+                        "close-agents-close",
+                        ui::light_btn("close-agents-close", close.clone(), None, &t)
+                            .role(accesskit::Role::Button)
+                            .aria_label(close)
+                            .aria_keyshortcuts("Enter")
+                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    )),
             )
     }
 }
