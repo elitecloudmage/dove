@@ -579,13 +579,17 @@ pub(super) mod tests {
         assert_eq!(models[1].compat.max_tokens_field, crate::types::MaxTokensField::MaxTokens);
     }
 
+    /// A server that refuses the connection. Its port stays bound, but not
+    /// listening, for the whole test: freed, another test's server could
+    /// take it and answer.
     #[test]
     fn unreachable_server_is_an_error() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let held = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, Some(socket2::Protocol::TCP)).unwrap();
+        held.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], 0)).into()).unwrap();
+        let base = format!("http://{}", held.local_addr().unwrap().as_socket().unwrap());
         let server = Server::new(OLLAMA, Kind::Ollama, &base, Api::OpenAiResponses, None, None);
         assert!(discover(&server, &no_env).is_err());
+        drop(held);
     }
 
     #[test]
