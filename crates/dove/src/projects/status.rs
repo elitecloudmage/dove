@@ -97,6 +97,8 @@ pub struct ProjectStatus {
     pub agents: Vec<AgentRow>,
     pub needs_you: usize,
     pub running: usize,
+    /// Its tasks waiting for a free slot (Settings › Agents › Tasks at once).
+    pub waiting: usize,
     /// Agents that finished (or failed) while the project was in the
     /// background, not looked at yet.
     pub unseen: usize,
@@ -214,6 +216,7 @@ pub fn collect(sources: &[Source], cx: &App) -> Vec<ProjectStatus> {
                 dirty,
                 needs_you,
                 running,
+                waiting: crate::tasks::waiting_of(Some(source.root), cx),
                 unseen: source.unseen,
                 cost: rows.iter().filter_map(|row| row.cost).sum(),
                 cost_today: today[ix],

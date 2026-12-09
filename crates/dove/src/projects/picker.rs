@@ -108,7 +108,7 @@ impl Listing {
 /// left waiting on you, [`super::unopened`]), and for an open one (here or
 /// in another window, `elsewhere`) the request itself when it is another
 /// project's one; then a recent project when it was closed; an open one
-/// how many run, or that it is idle.
+/// how many run and how many wait for a free slot, or that it is idle.
 pub fn status_text(status: &ProjectStatus, shown: bool, elsewhere: bool, opened: Option<i64>, now: i64) -> Status {
     if status.needs_you > 0 {
         let request = (!shown && status.needs_you == 1)
@@ -128,8 +128,16 @@ pub fn status_text(status: &ProjectStatus, shown: bool, elsewhere: bool, opened:
         };
         return Status { text, dot: None, needs: false };
     }
+    let waiting = (status.waiting > 0).then(|| format!("{} waiting", status.waiting));
     if status.running > 0 {
-        return Status { text: format!("{} working", status.running), dot: Some(Tone::Good), needs: false };
+        let text = match waiting {
+            Some(waiting) => format!("{} working · {waiting}", status.running),
+            None => format!("{} working", status.running),
+        };
+        return Status { text, dot: Some(Tone::Good), needs: false };
+    }
+    if let Some(text) = waiting {
+        return Status { text, dot: None, needs: false };
     }
     Status { text: "idle".into(), dot: None, needs: false }
 }
@@ -435,9 +443,12 @@ fn project_row(
             )
         })
         .child(
+            // Cut to fit: a long request (a whole command) leaves the
+            // project's name and path their room.
             div()
                 .flex()
-                .flex_none()
+                .min_w_0()
+                .max_w(relative(0.5))
                 .items_center()
                 .gap(px(5.))
                 .text_size(px(11.5))
@@ -451,7 +462,7 @@ fn project_row(
                     None if entry.open.is_none() && !entry.elsewhere => this.child(kit::dot(t.text_faint)),
                     None => this,
                 })
-                .child(entry.status.text.clone()),
+                .child(div().min_w_0().truncate().child(entry.status.text.clone())),
         )
 }
 
@@ -529,6 +540,7 @@ mod tests {
             agents: Vec::new(),
             needs_you,
             running,
+            waiting: 0,
             unseen: 0,
             cost: 0.,
             cost_today: 0.,
@@ -549,6 +561,10 @@ mod tests {
         let running = status_text(&status(Some(1), 0, 2), false, false, None, 0);
         assert_eq!((running.text.as_str(), running.dot), ("2 working", Some(Tone::Good)));
         assert_eq!(status_text(&status(Some(1), 0, 0), false, false, None, 0).text, "idle");
+        let waiting = ProjectStatus { waiting: 1, ..status(Some(1), 0, 0) };
+        assert_eq!(status_text(&waiting, false, false, None, 0).text, "1 waiting", "a task waiting for a free slot isn't idle");
+        let both = ProjectStatus { waiting: 3, ..status(Some(1), 0, 2) };
+        assert_eq!(status_text(&both, false, false, None, 0).text, "2 working · 3 waiting");
     }
 
     #[test]
