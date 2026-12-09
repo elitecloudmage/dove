@@ -21,8 +21,11 @@ use crate::tools::{
 /// How often the loop checks the deadline, the abort signal and the shell.
 const POLL: Duration = Duration::from_millis(20);
 /// Output still arriving after the shell exited is collected this long
-/// before whatever it left behind is stopped.
+/// before whatever it left behind is stopped; what it left must also stay
+/// this long without a process ending to count as left behind.
 const EXIT_GRACE: Duration = Duration::from_millis(250);
+/// The longest the tree gets after the shell exited to stop shrinking.
+const EXIT_SETTLE: Duration = Duration::from_secs(1);
 /// After the tree is killed, the pipes get this long to close (a process
 /// outside the tree can hold them open forever).
 const DRAIN: Duration = Duration::from_millis(750);
@@ -218,14 +221,20 @@ pub(crate) fn execute(
 
     let mut stopped = None;
     if matches!(end, End::Exited(_)) {
-        let settle = Instant::now() + EXIT_GRACE;
+        let exited = Instant::now();
         output.drain(EXIT_GRACE, cx, sink);
-        // A process on its way out (Git Bash ends a subshell just after the
-        // shell) isn't left behind: the tree gets the same grace to empty.
+        // A process on its way out (Git Bash ends a forked subshell just
+        // after the shell, later on a busy machine) isn't left behind: the
+        // tree is watched until no process ended for EXIT_GRACE, at most
+        // EXIT_SETTLE after the shell.
         let mut count = tree.live_count();
-        while count != Some(0) && Instant::now() < settle {
+        let mut changed = Instant::now();
+        while count != Some(0) && changed.elapsed() < EXIT_GRACE && exited.elapsed() < EXIT_SETTLE {
             thread::sleep(POLL);
-            count = tree.live_count();
+            let now = tree.live_count();
+            if now != count {
+                (count, changed) = (now, Instant::now());
+            }
         }
         stopped = match count {
             Some(0) => None,
