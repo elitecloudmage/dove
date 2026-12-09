@@ -450,7 +450,9 @@ impl AgentsPage {
             }
             let request = pending.id.clone();
             let who = pending.who.clone();
-            let mut actions = div().flex().w_full().items_center().gap(px(6.));
+            // The answers wrap at the card's width: a long one goes on a line
+            // of its own rather than past the card's edge.
+            let mut actions = div().flex().flex_wrap().justify_end().w_full().items_center().gap(px(6.));
             if !pending.files.is_empty() {
                 let open = matches!(&self.popup, Some(Popup::Files { session, .. }) if session.entity_id() == card.id);
                 let card = card.clone();

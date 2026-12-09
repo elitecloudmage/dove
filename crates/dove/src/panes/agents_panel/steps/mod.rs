@@ -766,7 +766,11 @@ pub(super) fn span(items: &[Item], times: &[SystemTime], range: Range<usize>, li
     let end = if live {
         Some(now)
     } else {
-        at(range.end).or_else(|| {
+        // What follows in the same turn ends it; a message of yours (a
+        // Resume after a stop, a follow-up) starts another turn, however
+        // much later: the log ended with its own last step.
+        let next = items.get(range.end).filter(|item| !matches!(item, Item::User { .. }));
+        next.and_then(|_| at(range.end)).or_else(|| {
             let last = range.end.checked_sub(1)?;
             let took = call_at(items, last).and_then(|call| call.duration).unwrap_or_default();
             at(last).map(|time| time + took)
