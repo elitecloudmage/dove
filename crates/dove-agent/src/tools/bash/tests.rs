@@ -398,8 +398,12 @@ fn commands_keep_scratch_files_in_the_sessions_own_folder() {
         let root = util::slash(&harness.root);
         let msys = format!("/{}{}/inner", root[..1].to_ascii_lowercase(), &root[2..]);
         let key = |shown: String| util::canonical_key(&PathBuf::from(shown.trim()));
+        // dove's `~` is `DOVE_HOME` when that is set (a test's own home),
+        // which Git Bash's `HOME` doesn't follow: the shell's `cd` gets the
+        // same home.
+        let home = dove_home::overridden().map(|home| format!("HOME='{}'; ", util::slash(&home))).unwrap_or_default();
         for path in ["/tmp/sub", msys.as_str(), "~"] {
-            let by_shell = key(run(&format!("(cd {path} && pwd -W)")));
+            let by_shell = key(run(&format!("({home}cd {path} && pwd -W)")));
             assert_eq!(key(run_in("pwd -W", Some(path))), by_shell, "cwd {path}");
             assert_eq!(key(run(&format!("cd {path} && pwd -W"))), by_shell, "cd {path}");
         }
