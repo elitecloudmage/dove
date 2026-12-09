@@ -234,6 +234,8 @@ pub(super) fn attach_parent_console() {}
 /// No system shows a box for a program that can't start.
 pub(super) fn silence_error_boxes() {}
 
+pub(super) fn let_children_take_ctrl_c() {}
+
 /// Output is UTF-8 or nothing in particular: no fallback.
 pub(super) fn console_decode(_bytes: &[u8]) -> Option<String> {
     None

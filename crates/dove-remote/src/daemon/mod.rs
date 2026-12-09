@@ -59,6 +59,9 @@ pub fn run(state_dir: &Path) -> io::Result<()> {
         log::info!("daemon: one is already running in {}", state_dir.display());
         return Ok(());
     }
+    // Started in a process group of its own, which ignores Ctrl+C: its
+    // terminals' shells and commands must not inherit that.
+    dove_os::process::let_children_take_ctrl_c();
     ServerHandle::start_with(state_dir, IDLE_TIMEOUT)?.finish();
     Ok(())
 }

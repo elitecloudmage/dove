@@ -380,6 +380,16 @@ pub fn silence_error_boxes() {
     imp::silence_error_boxes();
 }
 
+/// Let the programs this process starts take Ctrl+C. A process started
+/// [`crate::spawn::detached`] (in a new process group) ignores Ctrl+C, and
+/// every program it starts inherits that: in the terminal daemon's ConPTY
+/// the console's Ctrl+C then reaches the shell and what it runs, and they
+/// all pass it by (`ping -t` goes on). The daemon calls this before it
+/// starts any terminal. Unix signals don't work that way: nothing to do.
+pub fn let_children_take_ctrl_c() {
+    imp::let_children_take_ctrl_c();
+}
+
 /// `bytes` that are not UTF-8, decoded the way a Windows console program
 /// meant them: in the console output code page (the OEM code page when dove
 /// has no console, which is what its console children default to), else in

@@ -454,6 +454,14 @@ pub(super) fn silence_error_boxes() {
     unsafe { SetErrorMode(GetErrorMode() | SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX) };
 }
 
+pub(super) fn let_children_take_ctrl_c() {
+    // A null handler with FALSE clears the process's "ignore Ctrl+C" flag,
+    // which CREATE_NEW_PROCESS_GROUP set and children inherit. It needs no
+    // console.
+    // SAFETY: only changes this process's Ctrl+C flag.
+    unsafe { SetConsoleCtrlHandler(None, 0) };
+}
+
 pub(super) fn attach_parent_console() {
     // Null without a console, INVALID_HANDLE_VALUE on an error.
     let absent = |handle: HANDLE| handle.is_null() || handle == INVALID_HANDLE_VALUE;
