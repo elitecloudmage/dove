@@ -1,9 +1,10 @@
-//! Settings › Agents › Tasks at once: a new task whose prompt would make
-//! more tasks work at once than the setting allows waits in Working, its
-//! prompt held here, and starts when one of the working tasks finishes,
-//! oldest first. The held tasks are kept on disk as they change, so a quit
-//! or a crash doesn't lose them: each comes back waiting, in its order,
-//! when its project opens again.
+//! Settings › Agents › Tasks at once: a task whose prompt would make more
+//! tasks work at once than the setting allows waits in Working, its prompt
+//! held here, and starts when one of the working tasks finishes, oldest
+//! first. That is a new task's first prompt, a finished task's follow-up
+//! and a Resume alike. The held new tasks are kept on disk as they change,
+//! so a quit or a crash doesn't lose them: each comes back waiting, in its
+//! order, when its project opens again.
 
 use std::{
     path::{Path, PathBuf},
@@ -28,8 +29,11 @@ struct Queued {
     session: WeakEntity<AgentSession>,
     prompt: String,
     attachments: Vec<Attachment>,
-    /// What brings it back after a quit; `None` for a flow's Test run,
-    /// which isn't kept.
+    /// It goes on from where dove's closing cut it off (Resume) rather than
+    /// taking `prompt`.
+    resume: bool,
+    /// What brings it back after a quit; `None` for a flow's Test run, a
+    /// follow-up or a Resume, which aren't kept (their chat is).
     kept: Option<Kept>,
     /// Kept from before dove closed, with Resume interrupted tasks off: it
     /// waits for you to start it (Start), not for a free slot.
@@ -213,11 +217,22 @@ fn may_start(working: usize, limit: usize, waiting: usize) -> bool {
     waiting == 0 && working < limit
 }
 
+/// The tasks waiting for a free slot (not those waiting for you).
+fn slots_waited_for(cx: &App) -> usize {
+    cx.try_global::<Waiting>().map_or(0, |waiting| waiting.list.iter().filter(|queued| !queued.parked).count())
+}
+
+/// Whether `session` may take its next prompt now: it is at work already
+/// (it adds no task), or [`may_start`].
+fn room_for(session: &Entity<AgentSession>, cx: &App) -> bool {
+    let s = session.read(cx);
+    s.is_working() || s.is_busy() || may_start(working(cx), limit(), slots_waited_for(cx))
+}
+
 /// Give `session` its first prompt now, or hold it until a task finishes.
 pub fn prompt_or_wait(session: &Entity<AgentSession>, prompt: String, attachments: Vec<Attachment>, cx: &mut App) {
     // A task waiting for you to start it is no task before this one.
-    let waiting = cx.try_global::<Waiting>().map_or(0, |waiting| waiting.list.iter().filter(|queued| !queued.parked).count());
-    if may_start(working(cx), limit(), waiting) {
+    if may_start(working(cx), limit(), slots_waited_for(cx)) {
         // Past the budget, it waits before its first request.
         crate::tasks::budget::hold_new(session, cx);
         session.update(cx, |session, cx| session.prompt(prompt, attachments, cx));
@@ -226,11 +241,42 @@ pub fn prompt_or_wait(session: &Entity<AgentSession>, prompt: String, attachment
     hold(session, prompt, attachments, None, false, cx);
 }
 
+/// Send a task its next prompt (a follow-up, Resume after a stop, Try
+/// again): now when it is at work or Tasks at once has room, else it waits
+/// in Working as a new task does.
+pub fn send_or_wait(session: &Entity<AgentSession>, prompt: String, attachments: Vec<Attachment>, cx: &mut App) {
+    if room_for(session, cx) {
+        session.update(cx, |session, cx| session.prompt(prompt, attachments, cx));
+        return;
+    }
+    push(Queued { session: session.downgrade(), prompt, attachments, resume: false, kept: None, parked: false }, cx);
+}
+
+/// What a task waiting to go on from where dove's closing cut it off shows
+/// as its prompt.
+pub const RESUME_PROMPT: &str = "Go on from where dove's closing stopped it";
+
+/// Resume a task dove's closing cut off (also one whose chat is reopening):
+/// now when Tasks at once has room, else once a task finishes.
+pub fn resume_or_wait(session: &Entity<AgentSession>, cx: &mut App) {
+    if room_for(session, cx) {
+        session.update(cx, |session, cx| session.resume_once_reopened(cx));
+        return;
+    }
+    push(Queued { session: session.downgrade(), prompt: RESUME_PROMPT.into(), attachments: Vec::new(), resume: true, kept: None, parked: false }, cx);
+}
+
 /// Hold `session` with `prompt` at the end of the wait; `parked`, until
 /// you start it.
 fn hold(session: &Entity<AgentSession>, prompt: String, attachments: Vec<Attachment>, project: Option<PathBuf>, parked: bool, cx: &mut App) {
     let kept = kept_of(session, &prompt, &attachments, project, cx);
-    cx.default_global::<Waiting>().list.push(Queued { session: session.downgrade(), prompt, attachments, kept, parked });
+    push(Queued { session: session.downgrade(), prompt, attachments, resume: false, kept, parked }, cx);
+}
+
+/// Put `queued` at the end of the wait.
+fn push(queued: Queued, cx: &mut App) {
+    let parked = queued.parked;
+    cx.default_global::<Waiting>().list.push(queued);
     if !parked {
         poll(cx);
     }
@@ -277,7 +323,11 @@ fn drain(cx: &mut App) -> bool {
         save(cx);
         if let Some(session) = queued.session.upgrade() {
             crate::tasks::budget::hold_new(&session, cx);
-            session.update(cx, |session, cx| session.prompt(queued.prompt, queued.attachments, cx));
+            if queued.resume {
+                session.update(cx, |session, cx| session.resume_once_reopened(cx));
+            } else {
+                session.update(cx, |session, cx| session.prompt(queued.prompt, queued.attachments, cx));
+            }
             cx.refresh_windows();
         }
     }
@@ -361,9 +411,12 @@ fn start_kept(info: &AgentInfo, kept: Kept, parked: bool, cx: &mut App) {
     hold(&session, kept.prompt, attachments, Some(kept.project), parked, cx);
 }
 
-/// The tasks waiting for a free slot, in their order.
+/// The tasks waiting for a free slot that a quit keeps, in their order: new
+/// tasks (a follow-up's or a Resume's chat stays as it was).
 pub fn held_sessions(cx: &App) -> Vec<Entity<AgentSession>> {
-    cx.try_global::<Waiting>().map(|waiting| waiting.list.iter().filter_map(|queued| queued.session.upgrade()).collect()).unwrap_or_default()
+    cx.try_global::<Waiting>()
+        .map(|waiting| waiting.list.iter().filter(|queued| queued.kept.is_some()).filter_map(|queued| queued.session.upgrade()).collect())
+        .unwrap_or_default()
 }
 
 /// The prompt `session` waits to start with, while it waits.
@@ -461,7 +514,7 @@ mod tests {
         let cx = gpui_test::TestAppContext::single();
         cx.update(|cx| {
             let session = cx.new(|_| crate::agents::tests::session());
-            let queued = Queued { session: session.downgrade(), prompt: "fix the gutter".into(), attachments: Vec::new(), kept: None, parked: false };
+            let queued = Queued { session: session.downgrade(), prompt: "fix the gutter".into(), attachments: Vec::new(), resume: false, kept: None, parked: false };
             cx.default_global::<Waiting>().list.push(queued);
             assert_eq!(waiting_prompt(&session, cx).as_deref(), Some("fix the gutter"));
             session.update(cx, |session, cx| session.cancel(cx));
@@ -478,7 +531,7 @@ mod tests {
             crate::agents::tests::install_store(cx);
             let (held_one, other) = (cx.new(|_| crate::agents::tests::session()), cx.new(|_| crate::agents::tests::session()));
             assert_eq!(held(&held_one, cx), None, "a task that started waits for nothing");
-            let queued = Queued { session: held_one.downgrade(), prompt: "fix the gutter\nin the diff".into(), attachments: Vec::new(), kept: None, parked: false };
+            let queued = Queued { session: held_one.downgrade(), prompt: "fix the gutter\nin the diff".into(), attachments: Vec::new(), resume: false, kept: None, parked: false };
             cx.default_global::<Waiting>().list.push(queued);
             let shown = held(&held_one, cx).expect("it waits");
             assert_eq!(shown.prompt, "fix the gutter\nin the diff");
@@ -487,6 +540,27 @@ mod tests {
             assert_eq!(held(&other, cx), None);
             assert_eq!(waiting_count(cx, |_| true), 1);
             assert_eq!(waiting_count(cx, |_| false), 0);
+        });
+    }
+
+    /// A follow-up or a Resume that would go past Tasks at once waits in
+    /// line as a new task does; a quit keeps only the new task (the others'
+    /// chats are kept).
+    #[test]
+    fn a_follow_up_or_resume_waits_its_turn_and_isnt_kept() {
+        let cx = gpui_test::TestAppContext::single();
+        cx.update(|cx| {
+            crate::agents::tests::install_store(cx);
+            let new = |cx: &mut App| cx.new(|_| crate::agents::tests::session());
+            let (first, done, cut_off) = (new(cx), new(cx), new(cx));
+            hold(&first, "a new task".into(), Vec::new(), None, false, cx);
+            send_or_wait(&done, "and run the tests".into(), Vec::new(), cx);
+            resume_or_wait(&cut_off, cx);
+            assert_eq!(waiting_prompt(&done, cx).as_deref(), Some("and run the tests"), "one waits already: the follow-up waits behind it");
+            assert_eq!(waiting_prompt(&cut_off, cx).as_deref(), Some(RESUME_PROMPT));
+            assert_eq!(waiting_count(cx, |_| true), 3);
+            let kept: Vec<EntityId> = held_sessions(cx).iter().map(Entity::entity_id).collect();
+            assert_eq!(kept, [first.entity_id()]);
         });
     }
 

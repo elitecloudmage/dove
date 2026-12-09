@@ -1558,16 +1558,10 @@ impl AgentSession {
         self.flush(cx);
     }
 
-    /// Go on from where dove's closing stopped the session: its own turn
-    /// and every agent under it, in one action.
-    pub fn resume(&mut self, cx: &mut Context<Self>) {
-        self.resume_core();
-        self.flush(cx);
-    }
-
-    /// Resume, for a chat being reopened: at once when it already waits for
-    /// it, else as soon as it reports that dove's closing cut it off (a
-    /// chat that turns out not to have been cut off just opens).
+    /// Go on from where dove's closing stopped the session, its own turn and
+    /// every agent under it: at once when it already waits for it, else as
+    /// soon as a chat being reopened reports that dove's closing cut it off
+    /// (a chat that turns out not to have been cut off just opens).
     pub fn resume_once_reopened(&mut self, cx: &mut Context<Self>) {
         self.resume_once_reopened_core();
         self.flush(cx);

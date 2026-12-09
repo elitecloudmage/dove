@@ -602,13 +602,18 @@ pub fn title(session: &AgentSession) -> SharedString {
         .unwrap_or_else(|| session.title())
 }
 
-/// [`title`], and for a task waiting for a free slot, which has been asked
-/// nothing yet, the first line of the prompt it starts with.
+/// [`title`], and for a task waiting for a free slot that has been asked
+/// nothing yet, the first line of the prompt it starts with. (A follow-up
+/// waiting for a slot leaves the task its title.)
 pub fn title_of(session: &Entity<AgentSession>, cx: &App) -> SharedString {
+    let s = session.read(cx);
+    if s.items().iter().any(|item| matches!(item, Item::User { .. })) {
+        return title(s);
+    }
     crate::ai::queue::waiting_prompt(session, cx)
         .map(|prompt| first_line(&prompt))
         .filter(|line| !line.is_empty())
-        .map_or_else(|| title(session.read(cx)), SharedString::from)
+        .map_or_else(|| title(s), SharedString::from)
 }
 
 /// Why a task stopped: it or one of its agents failed. A failed task needs

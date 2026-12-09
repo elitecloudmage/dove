@@ -964,7 +964,7 @@ impl AgentsManager {
                         h_flex().child(
                             agent_button("agents-manager-resume", "Resume", None, ButtonKind::Warning, true, t)
                                 .relative()
-                                .on_click(move |_, _, cx| session.update(cx, |session, cx| session.resume(cx)))
+                                .on_click(move |_, _, cx| crate::ai::queue::resume_or_wait(&session, cx))
                                 .child(crate::panes::agent::guard_probe("manager-resume")),
                         ),
                     )

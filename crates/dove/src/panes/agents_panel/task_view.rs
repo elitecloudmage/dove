@@ -399,12 +399,11 @@ impl TaskView {
             AgentSessionEvent::ItemsRemoved(range) => {
                 self.forget_from(range.start);
                 self.rebuild(cx);
-                // A rewind landed: what waited for it goes.
+                // A rewind landed: what waited for it goes (as Tasks at
+                // once allows).
                 if let Some((text, attachments)) = self.queued.take() {
-                    self.session.update(cx, |session, cx| {
-                        let _ = session.take_composer_text();
-                        session.prompt(text, attachments, cx);
-                    });
+                    let _ = self.session.update(cx, |session, _| session.take_composer_text());
+                    crate::ai::queue::send_or_wait(&self.session, text, attachments, cx);
                 }
             }
             _ => self.rebuild(cx),
@@ -656,7 +655,7 @@ impl TaskView {
             cx.notify();
             return;
         }
-        self.session.update(cx, |session, cx| session.prompt(text, attachments, cx));
+        crate::ai::queue::send_or_wait(&self.session, text, attachments, cx);
         self.list.scroll_to(ListOffset { item_ix: self.rows.len(), offset_in_item: px(0.) });
     }
 
@@ -680,7 +679,7 @@ impl TaskView {
         let text = tasks::GO_ON.to_string();
         match self.agent.clone() {
             Some(agent) => self.message_agent_with(agent, text, Vec::new(), cx),
-            None => self.session.update(cx, |session, cx| session.prompt(text, Vec::new(), cx)),
+            None => crate::ai::queue::send_or_wait(&self.session, text, Vec::new(), cx),
         }
     }
 

@@ -910,22 +910,22 @@ impl AgentsPage {
             .into_any_element()
     }
 
-    /// Retry a failed task: it goes on from where it stopped.
+    /// Retry a failed task: it goes on from where it stopped, as Tasks at
+    /// once allows.
     pub(super) fn retry(&mut self, session: &Entity<crate::agents::AgentSession>, cx: &mut Context<Self>) {
-        session.update(cx, |session, cx| {
-            if session.interruption().is_some() {
-                session.resume(cx);
-            } else {
-                session.prompt("That failed. Look at what went wrong and try again.".into(), Vec::new(), cx);
-            }
-        });
+        if session.read(cx).interruption().is_some() {
+            crate::ai::queue::resume_or_wait(session, cx);
+        } else {
+            crate::ai::queue::send_or_wait(session, "That failed. Look at what went wrong and try again.".into(), Vec::new(), cx);
+        }
         cx.notify();
     }
 
     /// Resume a stopped task: its lead goes on where it was stopped, and
-    /// sets its agents going again with what they had saved.
+    /// sets its agents going again with what they had saved, as Tasks at
+    /// once allows.
     pub(super) fn resume_stopped(&mut self, session: &Entity<crate::agents::AgentSession>, cx: &mut Context<Self>) {
-        session.update(cx, |session, cx| session.prompt(crate::tasks::GO_ON.into(), Vec::new(), cx));
+        crate::ai::queue::send_or_wait(session, crate::tasks::GO_ON.into(), Vec::new(), cx);
         cx.notify();
     }
 }

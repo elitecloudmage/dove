@@ -353,11 +353,12 @@ impl AgentsPage {
     }
 
     /// Resume a past task dove's closing cut off: its chat reopens and goes
-    /// on from where it stopped, its card moving to Working.
+    /// on from where it stopped (as Tasks at once allows), its card moving
+    /// to Working.
     fn resume_past(&mut self, past: &history::Past, window: &mut Window, cx: &mut Context<Self>) {
         self.popup = None;
         if let Some(session) = self.reopen(past, window, cx) {
-            session.update(cx, |session, cx| session.resume_once_reopened(cx));
+            crate::ai::queue::resume_or_wait(&session, cx);
         }
         cx.notify();
     }
