@@ -676,24 +676,42 @@ impl AgentsPage {
             .w_full()
             .gap(px(6.))
             .child(
+                // The buttons go under the counts when the card is too
+                // narrow for both on one line.
                 div()
                     .flex()
+                    .flex_wrap()
                     .w_full()
                     .items_center()
-                    .gap(px(8.))
+                    .gap_x(px(8.))
+                    .gap_y(px(6.))
                     .text_size(px(12.))
-                    .child(div().text_color(t.text_secondary).child(board::files_label(files)))
-                    .child(div().text_color(t.green).child(format!("+{added}")))
-                    .child(div().text_color(t.red).child(format!("−{removed}")))
-                    .child(div().flex_1())
-                    .child(Btn::new("review", "Review").on_click(cx.listener(move |this, _, window, cx| this.review(session.clone(), window, cx))))
-                    .when_some(branch, |this, branch| {
-                        this.child(
-                            Btn::new("merge", format!("Merge into {}", branch.base))
-                                .primary()
-                                .on_click(cx.listener(move |this, _, window, cx| this.merge_branch(&merge, window, cx))),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(div().text_color(t.text_secondary).child(board::files_label(files)))
+                            .child(div().text_color(t.green).child(format!("+{added}")))
+                            .child(div().text_color(t.red).child(format!("−{removed}"))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .justify_end()
+                            .ml_auto()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(Btn::new("review", "Review").on_click(cx.listener(move |this, _, window, cx| this.review(session.clone(), window, cx))))
+                            .when_some(branch, |this, branch| {
+                                this.child(
+                                    Btn::new("merge", format!("Merge into {}", branch.base))
+                                        .primary()
+                                        .on_click(cx.listener(move |this, _, window, cx| this.merge_branch(&merge, window, cx))),
+                                )
+                            }),
+                    ),
             )
             .when_some(left_out, |this, left_out| this.child(div().text_size(px(11.5)).line_height(px(16.)).text_color(t.text_muted).child(left_out.to_string())))
             .when_some(card.tests, |this, (passed, failed)| {

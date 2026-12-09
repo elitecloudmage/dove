@@ -268,6 +268,27 @@ pub(crate) fn same_text(a: &str, b: &str) -> bool {
     a == b || a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
 }
 
+/// Count `files` from each one's current text (read through `current`;
+/// `None`: missing) back to its text before, which is what putting them
+/// back changes: a file put back since (by a later edit, or a command such
+/// as `git checkout`) drops out, and one wiped and restored counts only
+/// what is left. Files whose text before isn't known keep their counts.
+pub(crate) fn count_from_now(files: &mut Vec<FileChanges>, current: impl Fn(&Path) -> Option<String>) {
+    files.retain_mut(|file| {
+        if !file.restorable {
+            return true;
+        }
+        let now = current(&file.path).map(|text| if text.contains('\r') { text.replace("\r\n", "\n") } else { text });
+        match (&now, &file.before) {
+            (Some(now), Some(before)) if same_text(now, before) => return false,
+            (None, None) => return false,
+            _ => {}
+        }
+        (file.added, file.removed) = line_counts(file.before.as_deref(), now.as_deref().unwrap_or_default());
+        true
+    });
+}
+
 /// Plan the undo of `files`, reading each file's current text (`None`:
 /// missing) through `current`.
 pub(crate) fn undo_plan(files: &[FileChanges], current: impl Fn(&Path) -> Option<String>) -> UndoPlan {
@@ -506,6 +527,30 @@ pub(crate) mod tests {
         assert_eq!(plan.unrestorable, vec![PathBuf::from("/repo/gone.rs")]);
         assert_eq!(plan.len(), 3);
         assert!(!plan.is_clean());
+    }
+
+    /// The agent wiped lib.rs in one edit and a command put it back; it
+    /// added 6 lines to CHANGELOG.md: Rewind counts only those.
+    #[test]
+    fn files_put_back_since_count_nothing() {
+        let file = |path: &str, before: &str, after: &str| FileChanges {
+            path: path.into(),
+            before: Some(before.into()),
+            restorable: true,
+            after: Some(after.into()),
+            added: 0,
+            removed: 425,
+            agents: Vec::new(),
+        };
+        let lib = "fn a() {}\n".repeat(425);
+        let mut files = vec![file("/repo/lib.rs", &lib, "\n"), file("/repo/CHANGELOG.md", "# Changes\n", "# Changes\n")];
+        let disk: HashMap<PathBuf, String> =
+            [("/repo/lib.rs", lib.replace('\n', "\r\n")), ("/repo/CHANGELOG.md", format!("# Changes\n{}", "- line\n".repeat(6)))]
+                .into_iter()
+                .map(|(path, text)| (PathBuf::from(path), text))
+                .collect();
+        count_from_now(&mut files, |path| disk.get(path).cloned());
+        assert_eq!(files.iter().map(|file| (file.path.clone(), file.added, file.removed)).collect::<Vec<_>>(), [(PathBuf::from("/repo/CHANGELOG.md"), 6, 0)]);
     }
 
     #[test]

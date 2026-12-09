@@ -586,8 +586,18 @@ impl Menu {
         // A hint with nothing after it runs into the row's right padding, to
         // the card's edge (15832's "keeps this chat" would be cut otherwise).
         let open_end = row.detail.is_some() && row.check == Check::None && row.kbd.is_none() && !has_submenu;
+        // A screen reader hears the row and what is muted after it.
+        let spoken: SharedString = match &row.detail {
+            Some(detail) => format!("{}, {detail}", row.label).into(),
+            None => row.label.clone(),
+        };
         h_flex_row()
             .id(("menu-row", ix))
+            .role(accesskit::Role::MenuItem)
+            .aria_label(spoken)
+            .aria_selected(highlighted)
+            .when(disabled, |this| this.aria_disabled(true))
+            .when(has_submenu, |this| this.aria_expanded(self.submenu.as_ref().is_some_and(|(open, _, _)| *open == ix)))
             .h(px(ROW))
             .px(px(9.))
             .when(open_end, |this| this.pr_0())
@@ -674,6 +684,7 @@ impl Render for Menu {
         let icon_column = self.items.iter().any(|item| matches!(&item.kind, Kind::Row(row) if row.icon.is_some() || row.logo.is_some()));
         div()
             .id("menu")
+            .role(accesskit::Role::Menu)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key))
             .relative()

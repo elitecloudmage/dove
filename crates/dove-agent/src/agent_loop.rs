@@ -2423,6 +2423,12 @@ impl Agent {
                 });
                 self.cached = None;
                 self.kept_warm = None;
+                // The title came from the first message, which is gone: the
+                // one sent in its place titles the session again (a name
+                // you gave it stays).
+                if user_index == 0 {
+                    self.title_wanted = true;
+                }
                 (self.emit)(Event::Rewound { user_index, text });
                 // The user took the conversation elsewhere.
                 if self.interrupted.is_some() {

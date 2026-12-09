@@ -45,7 +45,7 @@ use super::{
 };
 use crate::{
     agents::{AgentSession, AgentSessionEvent, PendingRewind, put_back},
-    changes::edits::{FileChanges, UndoPlan, apply_undo, turn_changes, undo_plan},
+    changes::edits::{FileChanges, UndoPlan, apply_undo, count_from_now, turn_changes, undo_plan},
     chrome::confirm::Confirm,
     kit::{Btn, Control as _, Menu, MenuEvent, MenuItem, menu_overlay, ring},
     panes::{
@@ -819,10 +819,9 @@ impl TaskView {
         let Some(row) = self.rows.iter().position(|row| matches!(row, Row::User { item: at, .. } if *at == item)) else { return };
         let session = self.session.read(cx);
         let mut files = turn_changes(session.items(), item..session.items().len(), session.worker_edits(), session.cwd());
-        // A file the user wrote over (an undone line) counts what is in it.
-        if let Some(set) = crate::changes::sessions::existing(&self.session, cx) {
-            set.read(cx).recount(&mut files, item..session.items().len(), cx);
-        }
+        // What "Undo them too" changes: each file from what is in it now
+        // (a file put back since, or written over by you, counts that).
+        count_from_now(&mut files, |path| std::fs::read_to_string(path).ok());
         self.rewind = Some(RewindDraft { row, item, user, undo_files: !files.is_empty(), files });
         self.hovered = None;
         // The message stays where it rests and its card opens under it

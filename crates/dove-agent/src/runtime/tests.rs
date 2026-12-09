@@ -2099,6 +2099,30 @@ fn rewind_drops_the_message_and_what_followed() {
     assert_eq!(users, ["first", "third"]);
 }
 
+/// Rewound to its first message and sent again changed, the session is
+/// titled again from what it now asks.
+#[test]
+fn rewinding_to_the_first_message_titles_the_session_again() {
+    let titled = Arc::new(AtomicUsize::new(0));
+    let titles = titled.clone();
+    let mut h = Harness::start(Setup::new(move |ctx, _opts, sink| {
+        if is_title(ctx) {
+            let n = titles.fetch_add(1, Ordering::SeqCst) + 1;
+            reply(sink, vec![text(&format!("<title>Title {n}</title>"))], StopReason::Stop);
+            return;
+        }
+        reply(sink, vec![text("done")], StopReason::Stop);
+    }));
+    h.until_status(Status::Idle);
+    h.send(Command::Prompt { text: "Add a CHANGELOG entry and a lib.rs doc line".into(), attachments: Vec::new() });
+    h.until_status(Status::Done);
+    assert_eq!(h.until_title(), "Title 1");
+    h.send(Command::Rewind { user_index: 0, files_undone: false });
+    h.until("rewound", |event| matches!(event, Event::Rewound { .. }));
+    h.send(Command::Prompt { text: "Add a CHANGELOG entry".into(), attachments: Vec::new() });
+    h.until("the new title", |event| matches!(event, Event::Title(title) if title == "Title 2"));
+}
+
 #[test]
 fn the_first_message_opens_with_the_project_digest_and_later_ones_dont() {
     let setup = Setup::new(|ctx, _opts, sink| {
