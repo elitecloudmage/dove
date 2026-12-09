@@ -1485,7 +1485,9 @@ fn plan_scrolled_away(painted: Option<Bounds<Pixels>>, viewport: Bounds<Pixels>)
 /// the tabs of the ones that go (a file they made), asking first when one
 /// changed since (your own edits would go too). Then `then` gets what each
 /// file held before (for Undo), and whether every one is back; Cancel on
-/// the question leaves everything as it is, `then` too.
+/// the question leaves everything as it is, `then` too. With nothing to ask,
+/// `then` still runs after the current update: callers call this from the
+/// view `then` updates.
 pub(super) fn undo_files(
     files: &[FileChanges],
     window: &mut Window,
@@ -1503,7 +1505,7 @@ pub(super) fn undo_files(
         crate::workspace::close_removed(plan.removed(), window, cx);
         then(restored, errors.is_empty() && plan.unrestorable.is_empty(), window, cx);
     };
-    let Some(warning) = warning else { return finish(window, cx) };
+    let Some(warning) = warning else { return window.defer(cx, finish) };
     let answer = Confirm::new("Put back the files the agent changed?").detail(warning).danger("Put back").cancel("Cancel").ask(window, cx);
     window
         .spawn(cx, async move |cx| {
@@ -2031,9 +2033,12 @@ fn chat_scrollbar(list: &ListState, t: &Tokens) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use core::prelude::v1::test;
     use dove_agents::{Attachment, Item};
+    use gpui_kit::*;
 
-    use super::{context_after, draft_of, edited_since, join_and, pretty_model, replying, stop_question};
+    use super::{context_after, draft_of, edited_since, join_and, pretty_model, replying, stop_question, undo_files};
+    use crate::changes::edits::FileChanges;
 
     #[test]
     fn stopping_a_team_at_work_or_by_escape_asks_first() {
@@ -2090,5 +2095,36 @@ mod tests {
         let plain = draft_of(&Item::User { id: "p".into(), text: "fix this layout".into(), attachments: Vec::new() }).unwrap();
         assert_eq!((plain.text.as_str(), plain.reply), ("fix this layout", None));
         assert_eq!(draft_of(&Item::Assistant { id: "a".into(), text: "done".into() }), None);
+    }
+
+    /// Rewind and Retry put back files nobody touched since the agent from
+    /// inside the chat's own update, then update the chat (#314): that
+    /// happens once the click is over, never inside it.
+    #[test]
+    fn putting_back_untouched_files_finishes_after_the_click() {
+        let dir = std::env::temp_dir().join(format!("dove-undo-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let made = dir.join("CHANGELOG.md");
+        std::fs::write(&made, "# Changes\n").unwrap();
+        let files = vec![FileChanges { path: made.clone(), before: None, restorable: true, after: Some("# Changes\n".into()), added: 1, removed: 0, agents: Vec::new() }];
+        let cx = gpui_test::TestAppContext::single();
+        let window = cx.update(|cx| cx.open_window(WindowOptions::default(), |_, cx| cx.new(|_| EmptyView)).expect("the test platform opens windows"));
+        let chat = cx.update(|cx| cx.new(|_| (0, false)));
+        cx.update(|cx| {
+            window
+                .update(cx, |_, window, cx| {
+                    let view = chat.downgrade();
+                    chat.update(cx, |_, cx| {
+                        undo_files(&files, window, cx, move |_, all, _, cx| {
+                            view.update(cx, |chat, _| *chat = (chat.0 + 1, all)).unwrap();
+                        });
+                    });
+                })
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| *chat.read(cx)), (1, true), "the chat heard once that every file is back");
+        assert!(!made.exists(), "the file the agent made is gone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
